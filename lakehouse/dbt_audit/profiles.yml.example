@@ -1,0 +1,16 @@
+# dbt corre DENTRO del contenedor spark-iceberg (ver lakehouse/ingestion/Dockerfile),
+# usando el método "session" de dbt-spark: una SparkSession embebida en el
+# propio proceso de dbt, sin red de por medio. El catálogo Iceberg
+# "lakehouse" lo resuelve automáticamente desde
+# /opt/spark/conf/spark-defaults.conf (ver lakehouse/ingestion/spark-defaults.conf) --
+# no hace falta declarar host/puerto reales acá.
+# Ver docs/adr/0003-motor-dbt-local.md (addendum) para el por qué.
+dbt_audit:
+  target: local
+  outputs:
+    local:
+      type: spark
+      method: session
+      host: localhost
+      schema: silver
+      threads: 2

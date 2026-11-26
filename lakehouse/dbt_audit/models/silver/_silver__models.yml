@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: silver_audit_logs
+    description: >
+      Auditoría deduplicada y tipada, lista para consumo analítico y de
+      cumplimiento. Capa donde dbt empieza a ser la fuente de verdad
+      declarativa (tests + documentación versionados junto al SQL).
+    columns:
+      - name: event_id
+        tests:
+          - unique
+          - not_null
+      - name: entity_type
+        tests:
+          - not_null
+      - name: action
+        tests:
+          - not_null
+      - name: occurred_at_utc
+        description: Cuándo ocurrió el evento en el negocio (lo genera .NET).
+        tests:
+          - not_null
+      - name: ingested_at_utc
+        description: >
+          Cuándo aterrizó el evento en el lakehouse. Es la marca monótona que
+          se usa como watermark incremental — ver el comentario en
+          silver_audit_logs.sql y el test de reconciliación en /tests.
+        tests:
+          - not_null

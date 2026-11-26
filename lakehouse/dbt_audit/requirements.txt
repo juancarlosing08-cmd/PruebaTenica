@@ -1,0 +1,6 @@
+# Referencia de versiones. dbt ya no corre en un contenedor propio -- corre
+# dentro de spark-iceberg (ver lakehouse/ingestion/Dockerfile, que instala
+# estas mismas versiones con el extra [session] en vez de [PyHive]). Ver
+# docs/adr/0003-motor-dbt-local.md (addendum).
+dbt-core==1.8.8
+dbt-spark[session]==1.8.0

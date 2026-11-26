@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: >
+      Capa bronze escrita por el job PySpark de ingesta (lakehouse/ingestion/bronze_ingest.py).
+      dbt no escribe nada acá — solo lee. Toda deduplicación/evolución de esquema
+      de esta capa es responsabilidad de PySpark (ver README, pregunta 03.2).
+    schema: bronze
+    tables:
+      - name: audit_logs
+        description: Tabla Iceberg particionada por days(occurred_at_utc).
+        columns:
+          - name: event_id
+            description: Clave idempotente del evento, generada por el Outbox Pattern en .NET.
+            tests:
+              - not_null
+          - name: occurred_at_utc
+            tests:
+              - not_null

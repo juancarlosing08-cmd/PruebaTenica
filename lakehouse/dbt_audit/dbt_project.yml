@@ -1,0 +1,27 @@
+name: "dbt_audit"
+version: "1.0.0"
+config-version: 2
+
+profile: "dbt_audit"
+
+model-paths: ["models"]
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  dbt_audit:
+    staging:
+      # ephemeral (no view): el catálogo REST que usamos (tabulario/iceberg-rest)
+      # no implementa el endpoint opcional de "Views" de la especificación
+      # Iceberg REST -- probado en esta sesión. Además es semánticamente
+      # correcto: stg_audit_logs es una frontera interna (ver su comentario),
+      # nadie debe consultarla directamente, así que se inlinea como CTE.
+      +materialized: ephemeral
+    silver:
+      +materialized: incremental
+      +file_format: iceberg
+      +incremental_strategy: merge
+      +unique_key: event_id
+    gold:
+      +materialized: table
+      +file_format: iceberg
+      +schema: gold

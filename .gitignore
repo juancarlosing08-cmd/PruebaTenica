@@ -1,0 +1,23 @@
+# .NET
+src/dotnet/**/bin/
+src/dotnet/**/obj/
+*.user
+
+# dbt
+lakehouse/dbt_audit/target/
+lakehouse/dbt_audit/dbt_packages/
+lakehouse/dbt_audit/logs/
+lakehouse/dbt_audit/.user.yml
+
+# Python
+__pycache__/
+*.pyc
+
+# Docker / entorno local
+docker/.env
+docker/up.log
+
+# Editores/OS
+.vs/
+.vscode/
+.DS_Store

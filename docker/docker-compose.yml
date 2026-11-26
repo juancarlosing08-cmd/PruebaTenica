@@ -1,0 +1,166 @@
+name: lakehouse-audit-poc
+
+services:
+  # ---------------------------------------------------------------------
+  # Eje A: core transaccional .NET
+  # ---------------------------------------------------------------------
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  sql-init:
+    # Reusa la imagen de SQL Server: no existe una imagen separada
+    # "mssql-tools18" en MCR -- sqlcmd ya viene empaquetado dentro de
+    # mssql/server en /opt/mssql-tools18/bin/ (verificado en esta sesión).
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      mssql:
+        condition: service_healthy
+    volumes:
+      - ./sql-init:/sql-init:ro
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "mssql", "-U", "sa", "-P", "${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}", "-i", "/sql-init/001-schema.sql"]
+    restart: "no"
+
+  api:
+    build:
+      context: ../src/dotnet
+      dockerfile: TransactionalCore.Api/Dockerfile
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+    environment:
+      ConnectionStrings__TransactionalCore: "Server=mssql,1433;Database=TransactionalCore;User Id=sa;Password=${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd};TrustServerCertificate=True"
+    ports:
+      - "8080:8080"
+
+  outbox-worker:
+    build:
+      context: ../src/dotnet
+      dockerfile: TransactionalCore.OutboxWorker/Dockerfile
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+      localstack-init:
+        condition: service_completed_successfully
+    environment:
+      ConnectionStrings__TransactionalCore: "Server=mssql,1433;Database=TransactionalCore;User Id=sa;Password=${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd};TrustServerCertificate=True"
+      LandingZone__ServiceUrl: "http://localstack:4566"
+      LandingZone__AccessKey: ${AWS_ACCESS_KEY_ID:-test}
+      LandingZone__SecretKey: ${AWS_SECRET_ACCESS_KEY:-test}
+      LandingZone__BucketName: "raw-landing"
+      # Ciclo de vida del dato en SQL Server (ver ADR-0006). Configurables por
+      # entorno: la demo de retención usa ventanas chicas para que el efecto
+      # sea observable sin esperar 30 días.
+      Retention__AuditLogRetentionDays: ${RETENTION_AUDIT_DAYS:-30}
+      Retention__OutboxRetentionDays: ${RETENTION_OUTBOX_DAYS:-7}
+      Retention__IntervalMinutes: ${RETENTION_INTERVAL_MINUTES:-60}
+
+  # ---------------------------------------------------------------------
+  # Eje B: Lakehouse (object storage + catálogo Iceberg + Spark + dbt)
+  # ---------------------------------------------------------------------
+  # Object storage S3-compatible local. Originalmente se usó MinIO, pero
+  # MinIO retiró sus imágenes del registro público en 2025 (ver
+  # docs/adr/0005-minio-retirado-localstack.md) -- LocalStack emula la API
+  # real de S3 con alta fidelidad frente a AWSSDK.S3 (.NET) y S3FileIO
+  # (Iceberg/Spark), que es justo lo que esta PoC necesita validar.
+  localstack:
+    # Fijado a una versión concreta, NO "latest": la etiqueta "latest" de
+    # LocalStack exige hoy un LOCALSTACK_AUTH_TOKEN (requiere licencia) aun
+    # para lo que antes era uso community gratuito -- verificado en esta
+    # sesión (ver docs/adr/0005-minio-retirado-localstack.md). 3.8.1 sigue
+    # siendo la edición community sin token.
+    image: localstack/localstack:3.8.1
+    environment:
+      SERVICES: "s3"
+      AWS_DEFAULT_REGION: "us-east-1"
+    ports:
+      - "4566:4566"
+    volumes:
+      - localstack-data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  localstack-init:
+    image: amazon/aws-cli:latest
+    depends_on:
+      localstack:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      aws --endpoint-url=http://localstack:4566 s3 mb s3://raw-landing &&
+      aws --endpoint-url=http://localstack:4566 s3 mb s3://lakehouse-warehouse
+      "
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_DEFAULT_REGION: "us-east-1"
+    restart: "no"
+
+  iceberg-rest:
+    image: tabulario/iceberg-rest:latest
+    depends_on:
+      localstack-init:
+        condition: service_completed_successfully
+    environment:
+      CATALOG_WAREHOUSE: "s3a://lakehouse-warehouse/"
+      CATALOG_IO__IMPL: "org.apache.iceberg.aws.s3.S3FileIO"
+      CATALOG_S3_ENDPOINT: "http://localstack:4566"
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_REGION: "us-east-1"
+    ports:
+      - "8181:8181"
+
+  # Imagen de referencia del propio proyecto Apache Iceberg (usada en su
+  # docker-compose oficial de quickstart): trae pre-empaquetados PySpark +
+  # los jars de iceberg-spark-runtime/iceberg-aws-bundle, evitando resolver
+  # dependencias vía Maven en cada arranque (ver lakehouse/ingestion/spark_session.py).
+  # También corre dbt (ver lakehouse/ingestion/Dockerfile) -- no hay un
+  # contenedor `dbt` separado.
+  spark-iceberg:
+    build:
+      context: ../lakehouse/ingestion
+      dockerfile: Dockerfile
+    depends_on:
+      iceberg-rest:
+        condition: service_started
+      localstack-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_REGION: "us-east-1"
+      ICEBERG_CATALOG_URI: "http://iceberg-rest:8181"
+      ICEBERG_WAREHOUSE: "s3a://lakehouse-warehouse/"
+      S3_ENDPOINT: "http://localstack:4566"
+      S3_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-test}
+      S3_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      DBT_PROFILES_DIR: /home/iceberg/dbt_audit
+    volumes:
+      - ../lakehouse/ingestion:/home/iceberg/ingestion
+      # dbt corre DENTRO de este contenedor (método "session" de dbt-spark,
+      # sin red de por medio) -- ver docs/adr/0003-motor-dbt-local.md
+      # (addendum). No existe un contenedor `dbt` separado.
+      - ../lakehouse/dbt_audit:/home/iceberg/dbt_audit
+    ports:
+      - "8888:8888" # notebook (opcional, heredado de la imagen base)
+      - "4040:4040" # Spark driver UI
+
+volumes:
+  mssql-data:
+  localstack-data:

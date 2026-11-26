@@ -1,0 +1,13 @@
+# Generado a partir de profiles.yml.example. dbt corre DENTRO del
+# contenedor spark-iceberg (ver lakehouse/ingestion/Dockerfile), método
+# "session" de dbt-spark -- sin red de por medio, mismo proceso que ya usan
+# bronze_ingest.py / run_sql.py. Ver docs/adr/0003-motor-dbt-local.md.
+dbt_audit:
+  target: local
+  outputs:
+    local:
+      type: spark
+      method: session
+      host: localhost
+      schema: silver
+      threads: 2
