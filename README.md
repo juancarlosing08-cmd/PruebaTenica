@@ -208,9 +208,9 @@ La entrega es **at-least-once** (un evento puede llegar dos veces si el worker c
 
 Y la purga no rompe esa garantía: solo borra de SQL Server lo que `Outbox.Status = Processed` confirma que ya está en el lakehouse.
 
-Esto se **demuestra, no se argumenta**: `chaos-replay` mata el worker a mitad de un lote y verifica que los eventos que sembró estén completos en ambos lados, con la consulta de duplicados vacía. Última ejecución: **21 == 21, cero duplicados**.
+Esto se **demuestra, no se argumenta**: `chaos-replay` mata el worker a mitad de un lote y verifica que los eventos que sembró estén completos en ambos lados, con la consulta de duplicados vacía. Última ejecución: **15 == 15, cero duplicados**.
 
-La aserción va sobre el cohorte que siembra la propia prueba (`CHAOS-TEST-%`) y no sobre el total de las tablas, precisamente porque con la purga de retención activa SQL Server conserva solo la ventana caliente mientras Iceberg guarda el histórico completo — comparar totales daría un falso negativo. Es un detalle pequeño que ilustra algo más general: **al agregar una capacidad nueva hay que revisar qué verificaciones existentes invalida.**
+La aserción va sobre el cohorte que siembra la propia corrida (`CHAOS-TEST-<run>-%`, con un identificador por ejecución) y no sobre el total de las tablas, precisamente porque con la purga de retención activa SQL Server conserva solo la ventana caliente mientras Iceberg guarda el histórico completo — comparar totales daría un falso negativo. El identificador por corrida se agregó tras otro falso negativo real: SQL Server conserva su volumen entre reinicios del stack, así que un filtro `CHAOS-TEST-%` contaba también los eventos de corridas anteriores (36 vs. 15). Es un detalle pequeño que ilustra algo más general: **al agregar una capacidad nueva hay que revisar qué verificaciones existentes invalida.**
 
 ## 4. Control del output de IA
 
