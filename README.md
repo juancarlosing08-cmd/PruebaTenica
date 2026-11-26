@@ -159,7 +159,19 @@ Bitácora completa en **`docs/ia-usage.md`**, organizada por **modo de falla** �
 | **Error de lógica que pasa los tests** | Watermark sobre `occurred_at_utc`: descartaba eventos tardíos en silencio | Diseñar el caso adversarial a propósito |
 | **Omisión silenciosa de un requisito** | Offloading completo sin purgar SQL Server: el problema de negocio seguía intacto | Releer el enunciado contra el entregable terminado |
 
-Las dos últimas son las que importan: **ninguna se detecta revisando código ni mirando tests verdes.** Las encontró un prompt explícito de revisión adversarial — ver el Eje D abajo y la fase 3 de la bitácora.
+### Prompts clave y qué se decidió en cada uno
+
+| Prompt (literal) | Qué respondió la IA | Corrección / decisión |
+|---|---|---|
+| *"¿Cómo desacoplo el log de auditoría de SQL Server sin bloquear la transacción de negocio?"* | CDC nativo de SQL Server, la opción "de facto" | Descartado: exige SQL Server Agent y acopla el lakehouse al formato interno de change-tracking. Se eligió **Outbox Pattern** con un contrato de evento versionado (ADR-0001) |
+| *"Diseña el pipeline de transformación con dbt sobre Iceberg usando Glue, dockerizado localmente"* | Adapter `dbt-glue` | Inviable offline (lanza Glue Interactive Sessions reales). Se usó `dbt-spark`, y se identificó que lo que Glue reemplaza en AWS es el **catálogo**, no el motor (ADR-0002/0003) |
+| *"Propón el particionamiento para la tabla de auditoría en Iceberg"* | Partición física por `tenant_id` + `event_date` | Habría causado el *small files problem* que se pedía evitar. Se dejó partición oculta `days(occurred_at_utc)` + compactación (ADR-0004) |
+| *"ok ya funciono ya avance pero ahora estoy teniendo el siguiente error"* + stack trace de `S3AFileSystem not found` | Había asumido que la imagen de Spark traía `hadoop-aws` | En vez de descargar jars de Maven en cada arranque, la landing zone se lee con `boto3` y se pasa a Spark en memoria |
+| *"quiero que realices una revisión detallada de todo lo que se construyó, si las decisiones que se tomaron fueron las acertadas para la prueba, y también si solo con el README tenemos para que el revisor ejecute y pueda calificar todo"* | Con todo en verde, encontró una pérdida silenciosa de datos en `silver`, `compaction.py` roto y la purga de SQL Server ausente | Watermark sobre `ingested_at_utc` + test de reconciliación, corte literal en `compaction.py`, y `AuditRetentionWorker` (ADR-0006). Ver Eje D |
+
+Otros errores no vinieron de un prompt puntual sino de la ejecución real: la imagen inexistente `mssql-tools18` y MinIO/LocalStack `latest` ya no gratuitos (ADR-0005). El detalle de cada caso está en `docs/ia-usage.md`.
+
+Las dos últimas filas de la tabla de modos de falla son las que importan: **ninguna se detecta revisando código ni mirando tests verdes.** Las encontró un prompt explícito de revisión adversarial — ver el Eje D abajo y la fase 3 de la bitácora.
 
 ## Eje D — Revisión crítica del propio entregable
 
