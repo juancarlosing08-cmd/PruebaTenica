@@ -77,7 +77,7 @@ docker compose up -d --build
 | Ingesta PySpark | `bronze.audit_logs ahora tiene N filas (post-merge)` |
 | `dbt run` | `Completed successfully ... PASS=2` |
 | `dbt test` | `PASS=9 WARN=0 ERROR=0` (incluye el test de reconciliación entre capas) |
-| `chaos-replay` | `AuditLogRows` (SQL Server) == `bronze_rows` (Iceberg), y la tabla de duplicados **vacía** |
+| `chaos-replay` | `AuditLog_ChaosTest` (SQL Server) == `bronze_chaos_test` (Iceberg), y la tabla de duplicados **vacía** |
 
 El runbook completo, con cada comando de inspección (ver el JSON en S3, los snapshots de Iceberg, los archivos físicos, la demo de retención) está en **`docs/guia-ejecucion-local.md`**.
 
@@ -148,9 +148,18 @@ Resultado verificado: SQL Server mantiene la ventana caliente (30 días por defe
 
 ## Eje C — Uso orquestado de IA
 
-Bitácora completa en **`docs/ia-usage.md`**: tabla de prompt → respuesta de la IA → problema detectado → corrección aplicada. Casos de la fase de diseño: CDC propuesto como solución "de manual" y descartado; `dbt-glue` propuesto para una PoC offline donde es inviable; particionamiento por `tenant_id + fecha` que habría *causado* el small-files problem que se pedía evitar.
+Bitácora completa en **`docs/ia-usage.md`**, organizada por **modo de falla** — porque la IA se equivoca de maneras distintas y cada una se detecta distinto:
 
-Las correcciones de la **fase de ejecución** — donde la IA falló de formas más concretas (una imagen de Docker inexistente, suponer jars que la imagen no trae, suponer que un CLI usaría el catálogo correcto) — están en `docs/guia-ejecucion-local.md` §6, junto con el síntoma real que las delató.
+| Modo de falla | Ejemplo en esta prueba | Qué lo detecta |
+|---|---|---|
+| Respuesta genérica "de manual" | CDC propuesto por ser la respuesta más citada, sin validar las restricciones del enunciado | Leer el enunciado con la respuesta al lado |
+| Alucinación | La imagen `mcr.microsoft.com/mssql-tools18`, que **no existe** | El primer `docker compose up` real |
+| Supuesto no verificado del entorno | Asumir que la imagen de Spark trae el conector `hadoop-aws` | Ejecutar el job, no leerlo |
+| Conocimiento obsoleto | MinIO y LocalStack `latest` como opciones gratuitas (dejaron de serlo) | `docker pull` real |
+| **Error de lógica que pasa los tests** | Watermark sobre `occurred_at_utc`: descartaba eventos tardíos en silencio | Diseñar el caso adversarial a propósito |
+| **Omisión silenciosa de un requisito** | Offloading completo sin purgar SQL Server: el problema de negocio seguía intacto | Releer el enunciado contra el entregable terminado |
+
+Las dos últimas son las que importan: **ninguna se detecta revisando código ni mirando tests verdes.** Las encontró un prompt explícito de revisión adversarial — ver el Eje D abajo y la fase 3 de la bitácora.
 
 ## Eje D — Revisión crítica del propio entregable
 
@@ -199,10 +208,14 @@ La entrega es **at-least-once** (un evento puede llegar dos veces si el worker c
 
 Y la purga no rompe esa garantía: solo borra de SQL Server lo que `Outbox.Status = Processed` confirma que ya está en el lakehouse.
 
-Esto se **demuestra, no se argumenta**: `chaos-replay` mata el worker a mitad de un lote y verifica que `COUNT(AuditLog)` en SQL Server == `COUNT(*)` en `bronze.audit_logs`, con la consulta de duplicados vacía. Ejecutado: 20 == 20, cero duplicados.
+Esto se **demuestra, no se argumenta**: `chaos-replay` mata el worker a mitad de un lote y verifica que los eventos que sembró estén completos en ambos lados, con la consulta de duplicados vacía. Última ejecución: **21 == 21, cero duplicados**.
+
+La aserción va sobre el cohorte que siembra la propia prueba (`CHAOS-TEST-%`) y no sobre el total de las tablas, precisamente porque con la purga de retención activa SQL Server conserva solo la ventana caliente mientras Iceberg guarda el histórico completo — comparar totales daría un falso negativo. Es un detalle pequeño que ilustra algo más general: **al agregar una capacidad nueva hay que revisar qué verificaciones existentes invalida.**
 
 ## 4. Control del output de IA
 
 Detalle con prompts en `docs/ia-usage.md`. El caso más ilustrativo de la fase de diseño: la IA propuso **CDC nativo de SQL Server** como la solución de offloading — respuesta genéricamente correcta que no validó dos restricciones reales: (a) CDC exige SQL Server Agent, una dependencia operativa extra en una PoC que debe ser minimalista y dockerizada; (b) ataría el contrato de datos del lakehouse al formato interno de change-tracking de SQL Server en vez de a un contrato de dominio versionable. Se descartó en favor del Outbox Pattern (ADR-0001).
 
-El caso más ilustrativo de la fase de ejecución: la IA propuso la imagen `mcr.microsoft.com/mssql-tools18`, **que no existe** — una alucinación perfectamente plausible. Lo delató el primer `docker compose up` real, no una revisión de código: `sqlcmd` ya viene dentro de la propia imagen `mssql/server`. De ahí la regla que se aplicó al resto del stack: **ninguna imagen, jar o endpoint se da por existente hasta que un contenedor real lo demuestra** — la misma disciplina que después destapó el retiro de MinIO del registro público, el conector `hadoop-aws` ausente y el Thrift Server roto (`docs/guia-ejecucion-local.md` §6).
+El caso más ilustrativo de la fase de ejecución: la IA propuso la imagen `mcr.microsoft.com/mssql-tools18`, **que no existe** — una alucinación perfectamente plausible (sigue la convención real de Microsoft Container Registry y existe como nombre de *paquete*, no de imagen). Lo delató el primer `docker compose up` real, no una revisión de código: `sqlcmd` ya viene dentro de la propia imagen `mssql/server`. De ahí la regla que gobernó el resto del trabajo: **ninguna imagen, jar o endpoint se da por existente hasta que un contenedor real lo demuestra** — la misma disciplina que después destapó el retiro de MinIO del registro público, el conector `hadoop-aws` ausente y el Thrift Server roto.
+
+**Pero el control más importante no fue corregir respuestas, fue pedir la revisión adversarial.** Con el stack corriendo end-to-end y los tests en verde, un prompt explícito de "revisá esto como lo revisaría un senior" destapó una **pérdida silenciosa de datos** (el watermark sobre tiempo de negocio en vez de tiempo de llegada) y el hecho de que **el problema de negocio seguía sin resolverse** (nada purgaba SQL Server). Ninguna de las dos era visible en el código ni en los tests: la IA las había generado, y la IA las encontró — pero solo porque se le pidió buscarlas. Esa es la diferencia entre usar IA para producir y **orquestarla**: el aporte humano fue decidir qué verificar y diseñar el caso que rompería la garantía, no escribir el SQL. Las cinco reglas de verificación que quedaron de ahí están al final de `docs/ia-usage.md`.
